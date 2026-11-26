@@ -75,6 +75,9 @@ mod win {
         });
     }
 
+    /// How long `connect` listens for a base station that Windows has not seen yet.
+    const FIND_TIMEOUT: Duration = Duration::from_secs(8);
+
     #[derive(Default)]
     pub struct WinRadio;
 
@@ -133,12 +136,41 @@ mod win {
         }
     }
 
+    /// Windows only hands out a device by address once it has heard it advertise, which is not the
+    /// case after a reboot or a Bluetooth restart. Listens for it first when that happens.
+    fn device(mac: Mac) -> Result<BluetoothLEDevice> {
+        let lookup = || BluetoothLEDevice::FromBluetoothAddressAsync(mac.0)?.join();
+        if let Ok(device) = lookup() {
+            return Ok(device);
+        }
+        listen_for(mac)?;
+        lookup().map_err(|e| anyhow!("not found ({e})"))
+    }
+
+    /// Scans until `mac` is heard.
+    fn listen_for(mac: Mac) -> Result<()> {
+        let (heard, wait) = std::sync::mpsc::channel();
+        let watcher = BluetoothLEAdvertisementWatcher::new()?;
+        watcher.SetScanningMode(BluetoothLEScanningMode::Active)?;
+        watcher.Received(&TypedEventHandler::<
+            BluetoothLEAdvertisementWatcher,
+            BluetoothLEAdvertisementReceivedEventArgs,
+        >::new(move |_, args| {
+            if args.ok()?.BluetoothAddress()? == mac.0 {
+                let _ = heard.send(());
+            }
+            Ok(())
+        }))?;
+        watcher.Start()?;
+        let result = wait.recv_timeout(FIND_TIMEOUT);
+        watcher.Stop()?;
+        result.map_err(|_| anyhow!("not found (no advertisement seen)"))
+    }
+
     impl Radio for WinRadio {
         fn connect(&self, mac: Mac) -> Result<Box<dyn Link>> {
             ensure_mta();
-            let device = BluetoothLEDevice::FromBluetoothAddressAsync(mac.0)?
-                .join()
-                .map_err(|e| anyhow!("not found ({e})"))?;
+            let device = device(mac)?;
             // Uncached forces Windows to actually connect instead of answering from its cache.
             let services =
                 device.GetGattServicesForUuidWithCacheModeAsync(PWR_SERVICE, BluetoothCacheMode::Uncached)?.join()?;
