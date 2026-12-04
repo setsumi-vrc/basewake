@@ -8,6 +8,8 @@ All notable changes to Basewake are listed here. The format follows
 
 ### Fixed
 
+- Windows: base stations are no longer reported as not found right after a reboot or a
+  Bluetooth restart; Basewake now listens for them before connecting.
 - The tray popup's menu rows now light up under the mouse; the highlight was the same colour as
   the popup.
 
